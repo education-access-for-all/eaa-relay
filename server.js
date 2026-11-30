@@ -27,15 +27,15 @@ const safeLookup = (host, opts, cb) => dns.lookup(host, { all: true }, (err, add
   cb(null, ok[0].address, ok[0].family);
 });
 const eqKey = (h) => { const b = Buffer.from(h || '', 'utf8'); const a = crypto.createHash('sha256').update(b).digest(), c = crypto.createHash('sha256').update(KEY).digest(); return crypto.timingSafeEqual(a, c) && b.length === KEY.length; };
-const nf = (res) => { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); res.end('Not found'); };
-const bad = (res, c, code) => { if (res.headersSent) { res.destroy(); return; } res.writeHead(code || 502, { 'Content-Type': 'text/plain', 'X-Upstream': c, 'Cache-Control': 'no-store' }); res.end('File not available right now'); };
+const nf = (res) => { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end('Not found'); };
+const bad = (res, c, code) => { if (res.headersSent) { res.destroy(); return; } res.writeHead(code || 502, { 'Content-Type': 'text/plain', 'X-Upstream': c, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end('File not available right now'); };
 let active = 0;
 http.createServer((req, res) => {
   let u; try { u = new URL(req.url, 'http://x'); } catch (e) { return nf(res); }
   if (u.pathname !== '/dl' || (req.method !== 'GET' && req.method !== 'HEAD') || !eqKey(req.headers['x-relay-key'])) return nf(res);
   let t; try { t = new URL(u.searchParams.get('u') || ''); } catch (e) { return bad(res, 'badurl', 400); }
   if (t.protocol !== 'https:' || t.hostname.toLowerCase() !== HOST || t.port || t.username || t.password || !t.pathname.toLowerCase().endsWith('.pdf') || t.href.length > 600) return bad(res, 'notallowed', 403);
-  if (active >= MAXCONC) { res.writeHead(503, { 'Retry-After': '5' }); return res.end('Busy'); }
+  if (active >= MAXCONC) { res.writeHead(503, { 'Retry-After': '5', 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); return res.end('Busy'); }
   const hdr = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', 'Accept': 'application/pdf,*/*;q=0.8', 'Referer': t.origin + '/' };
   const rg = req.headers['range'] || ''; if (/^bytes=[0-9]{1,10}-[0-9]{0,10}$/.test(rg)) hdr['Range'] = rg;
   active++; let done = false; const fin = () => { if (!done) { done = true; active--; } };
@@ -52,14 +52,21 @@ http.createServer((req, res) => {
     if (req.method === 'HEAD') { res.writeHead(r.statusCode, out); r.resume(); return res.end(); }
     const skipChk = r.statusCode === 206 && !/^bytes 0-/.test(cr);
     let sent = 0;
-    let first = !skipChk, hb = Buffer.alloc(0), started = false;
+    let first = !skipChk, pend = Buffer.alloc(0), started = false;
+    const go = () => { if (!started) { started = true; res.writeHead(r.statusCode, out); } };
     const tr = new Transform({ transform(c, enc, cb) {
       sent += c.length; if (sent > CAP) return cb(new Error('cap'));
-      if (first) { hb = Buffer.concat([hb, c.subarray(0, 1024)]); if (hb.length < 5 && c.length) { this._held = Buffer.concat([this._held || Buffer.alloc(0), c]); if (this._held.length < 5) return cb(); c = this._held; this._held = null; hb = c.subarray(0, 1024); }
-        if (hb.toString('latin1').indexOf('%PDF-') < 0) return cb(new Error('notpdf')); first = false; }
-      if (!started) { started = true; res.writeHead(r.statusCode, out); }
-      cb(null, c);
-    }, flush(cb) { if (!started) { return cb(new Error('empty')); } cb(); } });
+      if (first) {
+        pend = Buffer.concat([pend, c]);
+        if (pend.subarray(0, 1024).toString('latin1').indexOf('%PDF-') < 0) { if (pend.length >= 1024) return cb(new Error('notpdf')); return cb(); }
+        first = false; c = pend; pend = Buffer.alloc(0);
+      }
+      go(); cb(null, c);
+    }, flush(cb) {
+      if (first && pend.length && pend.length < 5 && r.statusCode === 206 && '%PDF-'.startsWith(pend.toString('latin1'))) { go(); this.push(pend); return cb(); }
+      if (!started) return cb(new Error('empty'));
+      cb();
+    } });
     tr.on('error', () => { if (!res.headersSent) bad(res, 'notpdf'); else res.destroy(); r.destroy(); });
     r.on('error', () => { if (!res.headersSent) bad(res, 'unreachable'); else res.destroy(); });
     res.on('close', () => { r.destroy(); });
