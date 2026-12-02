@@ -1,7 +1,7 @@
 'use strict';
 // EAA relay: streams public PDFs for two cases only: (1) oms.bdu.ac.in, whose server sends an incomplete certificate chain; (2) web.archive.org captures, as a fallback when the direct fetch is slow.
 // Full TLS verification stays ON (hostname + expiry + chain). Only one public intermediate is added for that host's agent.
-// No storage, no logging of URLs or bodies, no redirects, PDF magic check, byte cap.
+// No storage, no logging of URLs or bodies, redirects only within web.archive.org capture paths (max 4, each re-checked) and none for oms.bdu.ac.in, PDF magic check, byte cap.
 const { Transform } = require('stream');
 const http = require('http'), https = require('https'), tls = require('tls'), dns = require('dns'), net = require('net'), fs = require('fs'), crypto = require('crypto'), path = require('path');
 const HOST = 'oms.bdu.ac.in', ARCH_HOST = 'web.archive.org';
